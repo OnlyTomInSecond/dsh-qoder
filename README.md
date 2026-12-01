@@ -161,9 +161,11 @@ Host 侧安装后立即生效。在 **Plugins → `@local/dsh-llm-qoder`** 里�
 | `useMaxContext` | `false` | 改用目录里最大的一档（更多压缩余量，也更多 Credit） | `QODER_CONTEXT_MAX=1` |
 | `maxOutputTokens` | `32768` | 单次请求 `max_tokens`（上限 131072） | `QODER_MAX_OUTPUT_TOKENS` |
 | `replayReasoning` | `none` | 回放多少历史思考：`none` / `last` / `all`（qodercli 行为，最贵） | `QODER_REPLAY_REASONING` |
-| `streamIdleTimeoutMs` | `120000` | 单个流读取的空闲超时 | `QODER_STREAM_IDLE_TIMEOUT_MS` |
+| `streamIdleTimeoutMs` | `300000` | 两个 chunk 之间的最大间隔（首个字节另有 120s 的独立预算，且不会超过此值） | `QODER_STREAM_IDLE_TIMEOUT_MS` |
 | `streamDeltaIntervalMs` | `50` | 文本/思考增量的合并间隔，`0` 表示不合并 | `QODER_STREAM_DELTA_INTERVAL_MS` |
 | `debug` | `false` | 输出 best-effort 路径的诊断日志 | `QODER_DEBUG` |
+
+首个字节和正文是两套预算，与 qodercli 的 `firstPayloadTimeoutMs`（120s）/ `bodyIdleTimeout`（300s）一致：模型在回复中途长时间思考不会被当成卡死，但迟迟不开口仍然会在 120s 内报 `first payload timeout`。
 
 降低 Credit 的实际手段：保持默认上下文档、保持 32K 输出上限、`replayReasoning: none`；长会话主动开新会话或手动 compact，而不是让一条对话长到几十万 token。
 
@@ -197,13 +199,16 @@ Host 侧安装后立即生效。在 **Plugins → `@local/dsh-llm-qoder`** 里�
 | `src/qoder/quota-shared.ts` | Host 与浏览器半共用的额度结构与路由名（浏览器安全） |
 | `src/quota-route.ts` | `GET /qoder/quota` 路由；无 webServer 时不注册 |
 | `docs/plugin-page.md` | 插件页正文：一句话说明，正文其余交给卡片 |
-| `src/stream-bridge.ts` | pi 事件 → DSH `StreamChunk` |
+| `src/stream-bridge.ts` | pi 事件 → DSH `StreamChunk`；把「模型忙」的拒绝保留成可重试的 `RATE_LIMIT` |
+| `src/qoder/protocol/business.ts` | 一次 run 的收尾事件（`BUSINESS_FINISH`） |
+| `src/qoder/protocol/model-busy.ts` | 识别 Qoder 的 10605「模型忙」信封，取回服务端给的等待时间 |
 | `src/qoder/` | 自包含的 Qoder 协议实现（含 `pi-ai.ts` 本地类型/辅助函数，无外部运行时依赖） |
 
 ## 验证
 
 ```bash
 node build.mjs
+node scripts/protocol-smoke.mjs                      # 线上契约：请求体 / SSE / run 收尾 / 模型忙（离线）
 node scripts/config-card-smoke.mjs                   # 表单规则 + 模型列表 gate（离线）
 node scripts/client-card-smoke.mjs                   # 浏览器半的接线（离线）
 node scripts/quota-smoke.mjs                         # 额度路由（离线，假 fetch）
@@ -211,12 +216,14 @@ node scripts/smoke.mjs                               # 实时目录（需要令�
 QODER_API_KEY=... QODER_SMOKE_STREAM=1 node scripts/smoke.mjs  # 真实流式
 ```
 
-`npm run check` 依次跑前三个离线脚本。
+`npm run check` 依次跑四个离线脚本。
 
 `scripts/config-card-smoke.mjs` 驱动配置卡片背后的纯逻辑（三种窗口模式、超限拒绝、零值增量间隔、只写真正改动的字段、令牌写入），并用假服务验证「模型列表跟随令牌而非任何供应商条目」。
 
 `scripts/client-card-smoke.mjs` 按 DSH 客户端模块系统的方式装载 `lib/client.js`（`window.__ModuleLoader__.load` + 注入的 `require`），把 `react`、`ctx.slots`、`ctx.configForms`、`ctx.remote.credentials`、`ctx.locale`、`fetch` 换成假服务，再渲染卡片并点击保存。它守住三件曾经坏掉的事：卡片能拿到插件的 Config 表单、令牌输入可写并真的写入凭据、被拒绝的 `RemoteResult` 会显示成错误而不是静默成功；同时验证额度块只在**打开页面视图**时读一次（行内那行 `summary` 不读）、点「刷新额度」才再次请求 `qoder/quota?refresh=1`、失败时保留已显示的余额、首帧的 `idle` 显示为「读取中」而不是「此区域没有令牌」、企业账号（只有组织资源包、没有个人额度）把组织资源包放在主行。
 
 `scripts/quota-smoke.mjs` 用假 `fetch` 驱动 Host 的 `GET /qoder/quota`：一个区域有令牌、另一个没有，缓存 TTL 内复用同一次上游读取，失败时返回 `stale` 并保留上次快照，非 GET 返回 405，非 owner 的 Peer 返回 403，没有 webServer 的组合不注册路由。
+
+以上四个 `scripts/*-smoke.mjs` 都是离线的。`protocol-smoke.mjs` 校验与 qodercli 对齐的线上契约：请求体字段（`context_length`、`tool_choice`，以及不再发送的 `preserve_thinking`）、SSE 状态规则、run 身份与 `BUSINESS_FINISH` 收尾事件，以及模型忙时是否交给 harness 重试。
 
 模型目录、真实流式和 DSH `headless` 端到端均已验证。`headless` profile 默认不挂载 settings/credentials，因此流式冒烟需要显式传 `QODER_API_KEY`/`QODER_ACCESS_TOKEN`；这是 DSH 启动环境变量，不涉及 pi 配置。

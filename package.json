@@ -44,7 +44,8 @@
     "smoke:config": "node scripts/config-card-smoke.mjs",
     "smoke:client": "node scripts/client-card-smoke.mjs",
     "smoke:quota": "node scripts/quota-smoke.mjs",
-    "check": "npm run smoke:config && npm run smoke:client && npm run smoke:quota"
+    "check": "npm run smoke:protocol && npm run smoke:config && npm run smoke:client && npm run smoke:quota",
+    "smoke:protocol": "node scripts/protocol-smoke.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/schemastery": "^3.19.0",
