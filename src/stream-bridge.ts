@@ -3,11 +3,14 @@
  * vocabulary. The Qoder protocol layer emits pi events; this is the only place
  * that knows the harness wire shape.
  */
+import { QoderModelBusyError } from "./qoder/protocol/model-busy.js";
 import type { AssistantMessageEvent } from "./qoder/pi-ai.js";
 
 export interface BridgeFailure {
   readonly message: string;
   readonly code: string;
+  /** Delay the provider asked for before the request is worth retrying. */
+  readonly providerRetryAfterMs?: number;
 }
 
 /** Error carrying the harness-normalized failure facts. */
@@ -15,11 +18,11 @@ export class QoderStreamError extends Error {
   readonly code: string;
   readonly failure: BridgeFailure;
 
-  constructor(message: string, code = "PROVIDER_ERROR") {
+  constructor(message: string, code = "PROVIDER_ERROR", providerRetryAfterMs?: number) {
     super(message);
     this.name = "QoderStreamError";
     this.code = code;
-    this.failure = { message, code };
+    this.failure = { message, code, ...(providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs }) };
   }
 }
 
@@ -164,6 +167,11 @@ export async function* bridgeStream(
         terminal = true;
         const message = event.error.errorMessage || "Qoder generation failed";
         if (event.reason === "aborted" || signal?.aborted) throw new QoderStreamError("Qoder request aborted", "ABORTED");
+        // A busy model is a rate limit, but only while nothing has been handed
+        // to the harness yet: a retry after output would duplicate it.
+        if (event.modelBusy !== undefined && !started.size) {
+          throw new QoderModelBusyError(message, event.modelBusy.retryAfterMs);
+        }
         throw new QoderStreamError(message, "PROVIDER_ERROR");
       }
       default:

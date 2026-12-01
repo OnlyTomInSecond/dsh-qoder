@@ -10,3 +10,6 @@ node_modules/
 /index.js.tmp-*
 /lib/
 .protocol-smoke/
+
+# The protocol smoke writes its probe entry here before bundling it.
+.protocol-smoke-entry.ts

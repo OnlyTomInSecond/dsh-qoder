@@ -213,7 +213,17 @@ export type AssistantMessageEvent =
       reason: Extract<StopReason, "stop" | "length" | "toolUse" | "deferred">;
       message: AssistantMessage;
     }
-  | { type: "error"; reason: Extract<StopReason, "aborted" | "error">; error: AssistantMessage };
+  | {
+    type: "error";
+    reason: Extract<StopReason, "aborted" | "error">;
+    error: AssistantMessage;
+    /**
+     * Set when the failure was Qoder's "model busy" rejection. The streamed
+     * message cannot carry it, and the harness needs it to decide that the
+     * request is worth retrying.
+     */
+    modelBusy?: { retryAfterMs?: number };
+  };
 
 /* ------------------------------------------------------------------ *
  * Assistant event stream

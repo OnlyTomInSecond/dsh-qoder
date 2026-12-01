@@ -22,6 +22,7 @@ import { type DsmlParserEvent, DsmlToolCallParser } from "./dsml.js";
 import { qoderEncodeBodyAsync } from "./encoding.js";
 import { finishQoderRun, type QoderBusinessFinishAuth } from "./business.js";
 import { buildQoderChatRequest, isResumeAttempt, QODER_RESUME_ATTEMPT } from "./request-builder.js";
+import { QoderModelBusyError, parseModelBusyRejection } from "./model-busy.js";
 import { buildContinuationContext, hasGeneratedContent, isResumableTimeout, relayContinuation } from "./resume.js";
 import { type QoderRunBusiness, runTerminalStage } from "./run-state.js";
 import { decodeQoderSseData } from "./sse.js";
@@ -291,6 +292,17 @@ export function streamQoder(
 
       if (!response.ok) {
         const errText = await readResponseText(response, abortScope.signal);
+        // A saturated model is retryable, and the envelope names the delay. The
+        // busy fact travels as a typed error so the adapter can hand the
+        // harness `RATE_LIMIT` + `providerRetryAfterMs` instead of a generic
+        // provider failure the retry policy would not recognize.
+        const busy = parseModelBusyRejection(errText);
+        if (busy) {
+          throw new QoderModelBusyError(
+            `Qoder model is busy (10605 RESOURCE_LIMIT): ${errText}`,
+            busy.retryAfterMs > 0 ? busy.retryAfterMs : undefined,
+          );
+        }
         throw new Error(`Qoder API request failed: ${response.status} ${response.statusText}. Response: ${errText}`);
       }
 
@@ -513,7 +525,14 @@ export function streamQoder(
       }
       output.stopReason = options?.signal?.aborted ? "aborted" : "error";
       output.errorMessage = failure instanceof Error ? failure.message : String(failure);
-      pushEvent({ type: "error", reason: output.stopReason, error: output });
+      // The stream does not throw: it reports failures as this event. A busy
+      // rejection therefore has to ride on the event, or the adapter can only
+      // see a generic error and the harness loses the retry hint.
+      if (failure instanceof QoderModelBusyError) {
+        pushEvent({ type: "error", reason: output.stopReason, error: output, modelBusy: failure });
+      } else {
+        pushEvent({ type: "error", reason: output.stopReason, error: output });
+      }
       try {
         stream.end();
       } catch {}

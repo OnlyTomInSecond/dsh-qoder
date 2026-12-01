@@ -1,17 +1,26 @@
 // Offline check of the wire contract: the chat body, the SSE rules, the run
-// identity, and the run's closing event. No network, no DSH install.
+// identity, the run's closing event, and how a busy model reaches the harness.
+// No network, no DSH install.
 //
 // Each case is a field qodercli sends or a frame it tolerates, so a drift here
 // means requests the official client makes would fail from this plugin.
 import { build } from "esbuild";
-import { rm } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 
-// The protocol modules are TypeScript sources; bundle the two entry points the
-// checks drive, then import the result.
+// The modules are TypeScript; bundle one probe entry that re-exports exactly what
+// the checks drive, then import the bundle.
+await writeFile(".protocol-smoke-entry.ts", `
+export { buildBusinessFinishEvent } from "./src/qoder/protocol/business.js";
+export { parseModelBusyRejection } from "./src/qoder/protocol/model-busy.js";
+export { buildQoderChatRequest } from "./src/qoder/protocol/request-builder.js";
+export { clearQoderRunRegistry, getQoderRunIdentity, runTerminalStage } from "./src/qoder/protocol/run-state.js";
+export { decodeQoderSseData } from "./src/qoder/protocol/sse.js";
+export { QoderStreamError } from "./src/stream-bridge.js";
+export { bridgeStream } from "./src/stream-bridge.js";
+`, "utf8");
 await build({
-  entryPoints: ["src/qoder/protocol/business.ts", "src/qoder/protocol/request-builder.ts",
-    "src/qoder/protocol/run-state.ts", "src/qoder/protocol/sse.ts"],
-  outdir: ".protocol-smoke",
+  entryPoints: [".protocol-smoke-entry.ts"],
+  outfile: ".protocol-smoke/probe.mjs",
   bundle: true,
   platform: "node",
   format: "esm",
@@ -20,11 +29,10 @@ await build({
   external: ["@deepseek-ai/schemastery"],
 });
 
-const { buildBusinessFinishEvent } = await import("../.protocol-smoke/business.js");
-const { buildQoderChatRequest } = await import("../.protocol-smoke/request-builder.js");
-const { clearQoderRunRegistry, getQoderRunIdentity, runTerminalStage } = await import("../.protocol-smoke/run-state.js");
-const { decodeQoderSseData } = await import("../.protocol-smoke/sse.js");
-
+const {
+  bridgeStream, buildBusinessFinishEvent, buildQoderChatRequest, clearQoderRunRegistry, decodeQoderSseData,
+  getQoderRunIdentity, parseModelBusyRejection, QoderStreamError, runTerminalStage,
+} = await import("../.protocol-smoke/probe.mjs");
 let failures = 0;
 function check(label, condition, detail) {
   if (condition) return;
@@ -89,6 +97,92 @@ try {
 } catch { threw = true; }
 check("a non-200 data frame still fails the stream", threw);
 
+/* ---- the model-busy envelope ------------------------------------------- */
+
+/** The three-layer envelope Qoder answers a saturated model with. */
+const busyEnvelope = (queue) => JSON.stringify({
+  code: "403",
+  message: JSON.stringify({ code: "10605", message: JSON.stringify(queue), subCode: "RESOURCE_LIMIT" }),
+});
+
+const ready = parseModelBusyRejection(busyEnvelope({ isQueued: false, serviceAvailable: true, retryAfterSeconds: 7 }));
+check("a busy envelope is recognized", ready !== undefined, JSON.stringify(ready));
+check("its retry hint becomes milliseconds", ready?.retryAfterMs === 7000, String(ready?.retryAfterMs));
+check("a missing hint yields no delay",
+  parseModelBusyRejection(busyEnvelope({ isQueued: false, serviceAvailable: true }))?.retryAfterMs === 0);
+check("a real queue is not retryable",
+  parseModelBusyRejection(busyEnvelope({ isQueued: true, serviceAvailable: true })) === undefined);
+check("an unavailable service is not retryable",
+  parseModelBusyRejection(busyEnvelope({ isQueued: false, serviceAvailable: false })) === undefined);
+check("a missing ready flag is not retryable",
+  parseModelBusyRejection(busyEnvelope({ serviceAvailable: true })) === undefined);
+check("another error code is not retryable", parseModelBusyRejection(JSON.stringify({ code: "500", message: "{}" })) === undefined);
+check("an ordinary error body is not retryable", parseModelBusyRejection("Qoder API request failed: 500") === undefined);
+
+/* ---- how a busy model reaches the harness ------------------------------ */
+
+// DSH's retry plugin schedules from `failure.providerRetryAfterMs`, so the
+// delay must be a positive finite number when there is one and absent when
+// there is not — a 0 or NaN there is rejected outright.
+const limiter = new QoderStreamError("model is busy", "RATE_LIMIT", 7000);
+check("a busy rejection becomes a RATE_LIMIT failure", limiter.failure.code === "RATE_LIMIT", limiter.failure.code);
+check("the harness sees the server's delay", limiter.failure.providerRetryAfterMs === 7000, JSON.stringify(limiter.failure));
+check("no hint leaves the field absent",
+  !("providerRetryAfterMs" in new QoderStreamError("busy", "RATE_LIMIT").failure));
+check("an ordinary failure stays non-retryable",
+  new QoderStreamError("boom").failure.code === "PROVIDER_ERROR"
+  && !("providerRetryAfterMs" in new QoderStreamError("boom").failure));
+
+/* ---- a busy model reaches the harness as a retryable rate limit -------- */
+
+/** An `error` event as the stream emits it, with or without the busy marker. */
+const busyEvent = (modelBusy, content = []) => ({
+  type: "error", reason: "error", modelBusy,
+  error: { role: "assistant", content, stopReason: "error", errorMessage: "model is busy", usage: {} },
+});
+
+/**
+ * Drain a bridge and report what it raised. A busy rejection surfaces as the
+ * typed `QoderModelBusyError` (the adapter is what turns it into a failure), so
+ * both shapes are normalized here.
+ */
+async function bridgeFailure(...events) {
+  async function* source() { yield* events; }
+  try {
+    for await (const _ of bridgeStream(source())) { /* drain */ }
+  } catch (error) {
+    return error.failure ?? { code: error.code, retryAfterMs: error.retryAfterMs };
+  }
+  return undefined;
+}
+
+/** The deltas a stream emits before it can fail, so the bridge sees output. */
+const textThenNothing = (index) => [
+  { type: "text_start", contentIndex: index, partial: { content: [] } },
+  { type: "text_delta", contentIndex: index, delta: "hello", partial: { content: [] } },
+];
+
+const busyFailure = await bridgeFailure(busyEvent({ retryAfterMs: 3000 }));
+// The bridge raises the typed rejection; the adapter is what labels it
+// RATE_LIMIT, so both facts are asserted: the type here, the label below.
+check("a busy rejection stays typed for the adapter",
+  busyFailure?.retryAfterMs === 3000 && busyFailure?.code === undefined, JSON.stringify(busyFailure));
+check("the server's delay survives the bridge", busyFailure?.retryAfterMs === 3000, JSON.stringify(busyFailure));
+
+// Content already handed over means a retry would duplicate it: the same event
+// must stay an ordinary, non-retryable failure.
+const afterOutput = await bridgeFailure(
+  ...textThenNothing(0), busyEvent({ retryAfterMs: 3000 }, [{ type: "text", text: "hello" }]),
+);
+check("a busy rejection after output is not retried", afterOutput?.code === "PROVIDER_ERROR", JSON.stringify(afterOutput));
+
+// An error without the marker is never retryable, whatever its text says.
+const plainError = await bridgeFailure({
+  type: "error", reason: "error",
+  error: { role: "assistant", content: [], stopReason: "error", errorMessage: "10605 RESOURCE_LIMIT", usage: {} },
+});
+check("a plain error mentioning 10605 is not retried", plainError?.code === "PROVIDER_ERROR", JSON.stringify(plainError));
+
 /* ---- the chat body ----------------------------------------------------- */
 
 const model = {
@@ -125,5 +219,6 @@ const chosen = buildQoderChatRequest({
 check("tool_choice is forwarded when the host asks", chosen.parameters.tool_choice === "none", JSON.stringify(chosen.parameters));
 
 await rm(".protocol-smoke", { recursive: true, force: true });
+await rm(".protocol-smoke-entry.ts", { force: true });
 console.log(failures === 0 ? "protocol: OK" : `protocol: ${failures} failure(s)`);
 process.exit(failures === 0 ? 0 : 1);

@@ -1,3 +1,4 @@
+import { QoderModelBusyError, parseModelBusyRejection } from "./model-busy.js";
 import type { ToolCallDelta } from "./tool-calls.js";
 
 /** OpenAI-shaped delta inside a Qoder chunk (reasoning + content + native tool calls). */
@@ -77,7 +78,12 @@ export function decodeQoderSseData(dataStr: string, event?: string): QoderSsePay
   const value = JSON.parse(innerStr) as QoderChatChunk;
   if (value.error || (value.code && value.message && !value.choices)) {
     const error = value.error ?? value;
-    throw new Error(`Qoder upstream error: ${typeof error === "string" ? error : JSON.stringify(error)}`);
+    const text = typeof error === "string" ? error : JSON.stringify(error);
+    // A busy model can also arrive in-band rather than as an HTTP status, so
+    // the same typed rejection is raised here for the adapter to classify.
+    const busy = parseModelBusyRejection(error);
+    if (busy) throw new QoderModelBusyError(`Qoder model is busy (10605 RESOURCE_LIMIT): ${text}`, busy.retryAfterMs > 0 ? busy.retryAfterMs : undefined);
+    throw new Error(`Qoder upstream error: ${text}`);
   }
   return { type: "payload", value };
 }

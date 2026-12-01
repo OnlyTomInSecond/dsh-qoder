@@ -11,6 +11,7 @@ import { getCachedModelConfig, getCachedModels, isCacheStale, updateQoderModelsC
 import { debugLog } from "./qoder/debug.js";
 import { getQoderRegionConfig, QODER_MODES, type QoderMode } from "./qoder/region.js";
 import { bindQoderSettings, currentQoderSettings, type QoderConfigFields, qoderSettingsFields } from "./qoder/settings.js";
+import { QoderModelBusyError } from "./qoder/protocol/model-busy.js";
 import { streamQoder } from "./qoder/protocol/stream.js";
 import { QoderAuthError, QoderCredentialStore } from "./qoder-credentials.js";
 import { buildPiContext, prepareImages, type AttachmentBridge, type DshGenerateOptions, type HostBridge } from "./pi-context.js";
@@ -223,6 +224,13 @@ class QoderAdapter {
       yield* bridgeStream(events, options.signal);
     } catch (error) {
       if (error instanceof QoderStreamError || error instanceof QoderAuthError) throw error;
+      // A busy model is a rate limit the harness may retry: report it with the
+      // delay the server named, so DSH's retry plugin paces the retry instead of
+      // this adapter blocking inside a stream. The bridge only raises this type
+      // when nothing was emitted, so a retry can never duplicate output.
+      if (error instanceof QoderModelBusyError && !options.signal?.aborted) {
+        throw new QoderStreamError(error.message, "RATE_LIMIT", error.retryAfterMs);
+      }
       throw new QoderStreamError(
         options.signal?.aborted ? "Qoder request aborted" : error instanceof Error ? error.message : String(error),
         options.signal?.aborted ? "ABORTED" : "PROVIDER_ERROR",
