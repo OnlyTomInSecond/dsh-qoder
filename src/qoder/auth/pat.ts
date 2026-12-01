@@ -18,7 +18,8 @@ export interface PatExchangeResult {
  * Exchange a Qoder Personal Access Token (pt-...) for a short-lived Job Token
  * (jt-...). PATs cannot authenticate API calls directly; they must first be
  * exchanged. This mirrors the official qodercli/qoderclicn flow:
- *   POST /api/v1/jobToken/exchange { personal_token } -> { token, refresh_token, expires_at }
+ *   POST /api/v1/jobToken/exchange { personal_token, machine_id } ->
+ *     { token, refresh_token, expires_at }
  * The exchange endpoint does not require a COSY signature.
  */
 export async function exchangeJobToken(
@@ -26,6 +27,9 @@ export async function exchangeJobToken(
   mode: QoderMode,
   options: QoderRequestOptions = {},
 ): Promise<PatExchangeResult> {
+  // The pairing is machine-bound: qodercli sends the machine id it is running
+  // on and expects it back on every later refresh of the same job token.
+  const machineID = getMachineId();
   const data = await fetchQoderJson<{
     token?: string;
     refresh_token?: string;
@@ -39,7 +43,7 @@ export async function exchangeJobToken(
         "Content-Type": "application/json",
         ...buildOpenApiHeaders(),
       },
-      body: JSON.stringify({ personal_token: pat }),
+      body: JSON.stringify({ personal_token: pat, machine_id: machineID }),
     },
     options,
   );

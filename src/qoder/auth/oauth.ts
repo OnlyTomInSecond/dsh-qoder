@@ -4,7 +4,7 @@ import { getMachineId } from "../cosy.js";
 import { debugLog } from "../debug.js";
 import { fetchQoderJson, type QoderRequestOptions } from "../http.js";
 import { LruMap } from "../lru.js";
-import { getQoderRefreshURL, getQoderRegionConfig, type QoderMode } from "../region.js";
+import { getQoderJobRefreshURL, getQoderRegionConfig, type QoderMode } from "../region.js";
 import { DEFAULT_TOKEN_TTL_MS, resolveTokenExpiry, TOKEN_EXPIRY_SAFETY_MS } from "./expiry.js";
 import { credentialsFromPat, fetchUserInfo } from "./pat.js";
 import { decodeRefresh, encodeDeviceRefresh } from "./refresh.js";
@@ -102,16 +102,17 @@ export async function refreshQoderTokenForMode(
       expires_at?: string;
       expires_in?: number;
     }>(
-      getQoderRefreshURL(mode),
+      getQoderJobRefreshURL(mode),
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${credentials.access}`,
           Accept: "application/json",
           "User-Agent": "dsh-llm-qoder",
         },
-        body: JSON.stringify({ refreshToken: stored.refreshToken }),
+        // Body-carried, like the exchange: no bearer, and the machine id the
+        // job token was minted for rides along with the refresh token.
+        body: JSON.stringify({ refresh_token: stored.refreshToken, machine_id: machineID }),
       },
       { signal },
     );

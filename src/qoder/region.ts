@@ -5,17 +5,11 @@ export interface QoderRegionConfig {
   providerID: "qoder" | "qoder-cn";
   baseUrl: string;
   openApiUrl: string;
-  centerUrl: string;
-  manageUrl: string;
-  patManageUrl: string;
   deviceLoginUrl?: string;
   modelCacheFile: string;
   patEnvNames: readonly string[];
-  loginName: string;
   userNameFallback: string;
   userEmailFallback: string;
-  usageTitle: string;
-  supportsBrowserLogin: boolean;
 }
 
 const QODER_REGIONS: Record<QoderMode, QoderRegionConfig> = {
@@ -24,33 +18,21 @@ const QODER_REGIONS: Record<QoderMode, QoderRegionConfig> = {
     providerID: "qoder",
     baseUrl: "https://api3.qoder.sh/",
     openApiUrl: "https://openapi.qoder.sh",
-    centerUrl: "https://center.qoder.sh",
-    manageUrl: "https://qoder.com",
-    patManageUrl: "https://qoder.com/account/integrations",
     deviceLoginUrl: "https://qoder.com/device/selectAccounts",
     modelCacheFile: "qoder-models-cache.json",
     patEnvNames: ["QODER_API_KEY", "QODER_PERSONAL_ACCESS_TOKEN", "QODER_PAT"],
-    loginName: "Qoder (Browser OAuth / PAT)",
     userNameFallback: "Qoder User",
     userEmailFallback: "user@qoder.com",
-    usageTitle: "Qoder AI Plan",
-    supportsBrowserLogin: true,
   },
   cn: {
     mode: "cn",
     providerID: "qoder-cn",
     baseUrl: "https://gateway.qoder.com.cn/",
     openApiUrl: "https://openapi.qoder.com.cn",
-    centerUrl: "https://gateway.qoder.com.cn",
-    manageUrl: "https://qoder.com.cn",
-    patManageUrl: "https://qoder.com.cn/account/integrations",
     modelCacheFile: "qoder-cn-models-cache.json",
     patEnvNames: ["QODERCN_API_KEY", "QODERCN_PERSONAL_ACCESS_TOKEN", "QODERCN_PAT"],
-    loginName: "Qoder CN (PAT)",
     userNameFallback: "Qoder CN User",
     userEmailFallback: "user@qoder.com.cn",
-    usageTitle: "Qoder CN Plan",
-    supportsBrowserLogin: false,
   },
 };
 
@@ -93,8 +75,17 @@ export function getQoderUsageURL(mode: QoderMode): string {
   return `${getQoderRegionConfig(mode).openApiUrl}/api/v2/quota/usage`;
 }
 
-export function getQoderRefreshURL(mode: QoderMode): string {
-  return `${getQoderRegionConfig(mode).centerUrl}/algo/api/v3/user/refresh_token`;
+/**
+ * qodercli's job-token refresh, the sibling of {@link getQoderExchangeURL}.
+ *
+ * Both secrets travel in the body and neither endpoint carries a bearer or a
+ * COSY signature; the machine binding the pair was minted for is echoed back
+ * with them. The previous target (`center/algo/api/v3/user/refresh_token`, a
+ * bearer plus a camelCase `refreshToken`) is an older API surface the official
+ * client no longer uses.
+ */
+export function getQoderJobRefreshURL(mode: QoderMode): string {
+  return `${getQoderRegionConfig(mode).openApiUrl}/api/v1/jobToken/refresh`;
 }
 
 export function getQoderDeviceLoginURL(codeChallenge: string, machineID: string, nonce: string): string {
