@@ -20,8 +20,10 @@ import { currentFirstPayloadTimeoutMs, currentQoderSettings } from "../settings.
 import { DeltaCoalescer } from "./delta-coalescer.js";
 import { type DsmlParserEvent, DsmlToolCallParser } from "./dsml.js";
 import { qoderEncodeBodyAsync } from "./encoding.js";
+import { finishQoderRun, type QoderBusinessFinishAuth } from "./business.js";
 import { buildQoderChatRequest, isResumeAttempt, QODER_RESUME_ATTEMPT } from "./request-builder.js";
 import { buildContinuationContext, hasGeneratedContent, isResumableTimeout, relayContinuation } from "./resume.js";
+import { type QoderRunBusiness, runTerminalStage } from "./run-state.js";
 import { decodeQoderSseData } from "./sse.js";
 import { isThinkingRequested, ThinkingSink } from "./thinking-sink.js";
 import { ToolCallAccumulator } from "./tool-calls.js";
@@ -98,6 +100,29 @@ export function streamQoder(
   });
   const throwIfAborted = (): void => abortScope.throwIfAborted();
 
+  /**
+   * Post the run's closing BUSINESS_FINISH event, detached and best-effort.
+   *
+   * The event is telemetry: qodercli never lets it fail or delay a reply, so it
+   * runs on its own signal (an aborted caller must not cancel a request that is
+   * already complete) and every failure is logged inside `finishQoderRun`.
+   */
+  const finishRun = (stopReason: string): void => {
+    const pending = sessionAuth;
+    if (!pending?.business?.id) return;
+    void finishQoderRun(
+      getQoderModeForProvider(model.provider),
+      {
+        sessionID: effectiveSessionID ?? "",
+        business: pending.business,
+        stage: runTerminalStage(stopReason),
+      },
+      pending.auth,
+      new AbortController().signal,
+      options?.fetch,
+    );
+  };
+
   const resumeAfterTimeout = async (): Promise<boolean> => {
     if (
       isResumeAttempt(options) ||
@@ -120,6 +145,8 @@ export function streamQoder(
     return true;
   };
   let effectiveSessionID: string | undefined;
+  /** Credentials the run's closing event needs; set once the request is built. */
+  let sessionAuth: { auth: QoderBusinessFinishAuth; business?: QoderRunBusiness } | undefined;
 
   (async () => {
     try {
@@ -174,6 +201,16 @@ export function streamQoder(
       const reqBody = request.body;
       const qoderModel = request.upstreamModel;
       effectiveSessionID = request.sessionID;
+      sessionAuth = {
+        auth: {
+          userID: identity.userID,
+          authToken: accessToken,
+          name: identity.name,
+          email: identity.email,
+          machineID: identity.machineID,
+        },
+        business: (reqBody as { business?: QoderRunBusiness }).business,
+      };
 
       // Hooks see the logical JSON payload, not Qoder's encoded wire bytes.
       // Sign only after replacement/mutation so COSY hashes describe the actual body.
@@ -444,6 +481,10 @@ export function streamQoder(
       if (output.stopReason === "error" || output.stopReason === "aborted") {
         throw new Error(output.errorMessage || "Qoder generation failed");
       }
+      // Close the run like qodercli: only when this was the run's last model
+      // request, i.e. the turn does not hand control back through tool calls.
+      // A tool-call turn keeps the run open for its next round.
+      if (output.stopReason !== "toolUse") finishRun(output.stopReason);
       pushEvent({
         type: "done",
         reason: output.stopReason,

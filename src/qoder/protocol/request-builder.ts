@@ -203,6 +203,9 @@ export function buildQoderChatRequest(input: QoderChatRequestInput): QoderChatRe
   const currentTools = currentSystem?.toolsAdded ?? [];
   const toolsRaw = currentTools.length > 0 ? transformTools(currentTools) : undefined;
   const parameters = buildParameters(model, modelConfig, settings, options);
+  // `buildParameters` sets `enable_thinking` on every path, so the resolved
+  // thinking flag is readable from it rather than threaded out separately.
+  const thinkingEnabled = parameters.enable_thinking === true;
 
   // Qoder groups billing/records per agentic "run". qodercli keeps one
   // request_set_id + business.id per run (created at run start, threaded through

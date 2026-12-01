@@ -39,8 +39,24 @@ export interface QoderRunBusiness {
   id: string;
   name: string;
   begin_at: number;
-  stage: "init" | "start" | "processing";
+  stage: QoderRunStage;
+  /**
+   * Upstream model key the run was started with (`dfmodel`, `auto`, ...).
+   * qodercli attaches it to the run's business identity and repeats it in the
+   * closing event, so the ledger attributes the run to a model instead of
+   * falling back to the catalog default.
+   */
+  model_key: string;
 }
+
+/**
+ * qodercli's run lifecycle: `init` at creation, `start` on the first model
+ * request, `processing` on every later one, plus the terminal stages the run's
+ * closing event records.
+ */
+export type QoderRunStage = "init" | "start" | "processing" | QoderRunTerminalStage;
+/** Stages a finished run may end in. */
+export type QoderRunTerminalStage = "complete" | "abort" | "error";
 
 interface QoderRunState {
   requestSetId: string;
@@ -93,7 +109,7 @@ function runDisplayName(text: string): string {
   return trimmed.length > 10 ? trimmed.slice(0, 10) : trimmed;
 }
 
-function createBusiness(product: string, name: string): QoderRunBusiness {
+function createBusiness(product: string, name: string, modelKey: string): QoderRunBusiness {
   return {
     product,
     // business.version carries the client version (qodercli pins its own);
@@ -104,6 +120,7 @@ function createBusiness(product: string, name: string): QoderRunBusiness {
     name: runDisplayName(name),
     begin_at: Date.now(),
     stage: "init",
+    model_key: modelKey,
   };
 }
 
@@ -134,6 +151,16 @@ export interface QoderRunIdentity {
 }
 
 /**
+ * Map a finished stream's stop reason onto qodercli's terminal run stage: an
+ * abort is `abort`, an error is `error`, everything else `complete`.
+ */
+export function runTerminalStage(stopReason: string): QoderRunTerminalStage {
+  if (stopReason === "aborted") return "abort";
+  if (stopReason === "error") return "error";
+  return "complete";
+}
+
+/**
  * Return the run identity for this request, creating (or reusing) the
  * run-scoped state keyed by mode/model/session.
  */
@@ -145,7 +172,7 @@ export function getQoderRunIdentity(input: QoderRunRequest): QoderRunIdentity {
   if (!state) {
     state = {
       requestSetId: crypto.randomUUID(),
-      business: createBusiness(input.product, input.lastUserText),
+      business: createBusiness(input.product, input.lastUserText, input.model),
     };
     runStates.set(key, state);
   }
