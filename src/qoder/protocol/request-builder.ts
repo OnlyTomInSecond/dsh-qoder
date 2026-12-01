@@ -119,8 +119,18 @@ function buildParameters(
   settings: ReturnType<typeof currentQoderSettings>,
   options?: SimpleStreamOptions,
 ): Record<string, unknown> {
-  const parameters: Record<string, unknown> = { max_tokens: resolveMaxTokens(model, settings, options) };
+  const parameters: Record<string, unknown> = {
+    max_tokens: resolveMaxTokens(model, settings, options),
+    // qodercli's `context_length` reports the context window the model was
+    // configured with (its `max_input_tokens`). Ours is the tier this plugin
+    // compacts at, which is what it already declares in model_config; keeping
+    // both in step means a request never claims a tier it is not using.
+    context_length: model.contextWindow,
+  };
   if (options?.temperature !== undefined) parameters.temperature = options.temperature;
+  // Only when the host asks: qodercli sets tool_choice only for a prompt that
+  // carries one, so the default wire body stays unchanged.
+  if (options?.toolChoice !== undefined) parameters.tool_choice = options.toolChoice;
 
   const requestedLevel = options?.reasoning;
   const clamped = requestedLevel ? clampThinkingLevel(model, requestedLevel) : undefined;
@@ -225,14 +235,11 @@ export function buildQoderChatRequest(input: QoderChatRequestInput): QoderChatRe
     session_type: "qodercli",
     agent_id: "agent_common",
     task_id: "common",
-    code_language: "",
-    chat_prompt: "",
-    image_urls: null,
     aliyun_user_type: "",
-    // Qoder's server ignores the top-level `system` field (verified: the model
-    // never sees it). Inject the system prompt as a leading role:system message
-    // instead, which the server does honor.
-    system: "",
+    // qodercli's `resolveSystem()`: the transcript's leading system messages,
+    // folded into one string. The leading role:system message below is what the
+    // model actually reads; this field mirrors what the CLI posts alongside it.
+    system: systemText,
     messages: systemText ? [{ role: "system", content: systemText }, ...normalizedMessages] : normalizedMessages,
     tools: toolsRaw || [],
     parameters,
@@ -243,14 +250,14 @@ export function buildQoderChatRequest(input: QoderChatRequestInput): QoderChatRe
         context: [],
         modelConfig: {
           key: qoderModel,
-          is_reasoning: !!modelConfig.is_reasoning,
+          is_reasoning: thinkingEnabled && !!modelConfig.is_reasoning,
         },
         originalContent: lastUserText,
       },
       features: [],
       text: lastUserText,
     },
-    model_config: modelConfig,
+    model_config: thinkingEnabled ? modelConfig : { ...modelConfig, is_reasoning: false },
     // Stable per run: same id/name/begin_at across the run's requests; stage
     // advances init -> start -> processing like qodercli's lifecycle.
     business,

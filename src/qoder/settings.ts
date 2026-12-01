@@ -1,6 +1,7 @@
 import z from "@deepseek-ai/schemastery";
 import { DELTA_FLUSH_INTERVAL_MS } from "./protocol/delta-coalescer.js";
 import {
+  DEFAULT_FIRST_PAYLOAD_TIMEOUT_MS,
   DEFAULT_MAX_OUTPUT_TOKENS,
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   MAX_OUTPUT_TOKENS_LIMIT,
@@ -12,6 +13,7 @@ import { readNumericOption } from "./util.js";
 // The bounds and defaults live in `limits.ts`; they are re-exported here so the
 // Host plugin keeps one import for its schema and its resolution logic.
 export {
+  DEFAULT_FIRST_PAYLOAD_TIMEOUT_MS,
   DEFAULT_MAX_OUTPUT_TOKENS,
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   MAX_OUTPUT_TOKENS_LIMIT,
@@ -217,4 +219,18 @@ export function currentQoderSettings(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): QoderSettings {
   return resolveQoderSettings(env, liveConfig);
+}
+
+/**
+ * Resolve how long to wait for the request's FIRST streamed byte.
+ *
+ * qodercli runs two budgets on one response: 120s to the first byte and 300s
+ * between chunks after that. The configured `streamIdleTimeoutMs` is the
+ * inter-chunk budget, so it also caps the first byte — a user who lowers the
+ * timeout must not be made to wait longer than that for a reply to begin. That
+ * is why the result is independent of the Config schema: there is no separate
+ * knob, only this clamp.
+ */
+export function currentFirstPayloadTimeoutMs(env?: Readonly<Record<string, string | undefined>>): number {
+  return Math.min(DEFAULT_FIRST_PAYLOAD_TIMEOUT_MS, currentQoderSettings(env).streamIdleTimeoutMs);
 }

@@ -25,5 +25,16 @@ export const MAX_STREAM_DELTA_MS = 60_000;
 /** qodercli-compatible per-request output cap; a bigger one only costs more. */
 export const DEFAULT_MAX_OUTPUT_TOKENS = 32_768;
 
-/** Default stream idle timeout (also the `QODER_STREAM_IDLE_TIMEOUT_MS` fallback). */
-export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 120_000;
+/**
+ * Deadline for the request's first streamed byte. qodercli's
+ * `firstPayloadTimeoutMs` defaults to 120s.
+ */
+export const DEFAULT_FIRST_PAYLOAD_TIMEOUT_MS = 120_000;
+
+/**
+ * Largest gap allowed *between* chunks once the reply is flowing. qodercli's
+ * `bodyIdleTimeout` is 300s and resets on activity — deliberately 2.5x the
+ * first-payload budget, because a reasoning model can think for minutes
+ * mid-reply while still being alive.
+ */
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000;

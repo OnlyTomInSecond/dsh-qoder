@@ -16,7 +16,7 @@ import { readResponseText, withAbort } from "../http.js";
 import { getQoderChatURL, getQoderModeForProvider, getQoderRegionConfig } from "../region.js";
 import { MAX_STREAM_BUFFER_LENGTH } from "../util.js";
 import { yieldToEventLoop } from "../yield.js";
-import { currentQoderSettings } from "../settings.js";
+import { currentFirstPayloadTimeoutMs, currentQoderSettings } from "../settings.js";
 import { DeltaCoalescer } from "./delta-coalescer.js";
 import { type DsmlParserEvent, DsmlToolCallParser } from "./dsml.js";
 import { qoderEncodeBodyAsync } from "./encoding.js";
@@ -202,9 +202,8 @@ export function streamQoder(
         machineID: identity.machineID,
       });
 
-      const outgoingConfig = (payload as { model_config?: { key?: string; source?: string } }).model_config;
-      const modelSource = outgoingConfig?.source || modelConfig.source || "system";
-      abortScope.startIdleWatch(settings.streamIdleTimeoutMs);
+      // A stalled body and a slow first byte use qodercli's two budgets.
+      abortScope.startIdleWatch(settings.streamIdleTimeoutMs, currentFirstPayloadTimeoutMs(options?.env));
 
       const fetchPromise = (options?.fetch ?? fetch)(chatURL, {
         method: "POST",
@@ -214,8 +213,12 @@ export function streamQoder(
             Accept: "text/event-stream",
             "Cache-Control": "no-cache",
             "Accept-Encoding": "identity",
-            "X-Model-Key": outgoingConfig?.key || qoderModel,
-            "X-Model-Source": modelSource,
+            // qodercli tags the inference call with the display name it resolved,
+            // plus the run identity and session — not the raw catalog key the
+            // request body already carries in model_config.
+            "X-Qoder-Model": model.name,
+            "X-Session-ID": request.sessionID,
+            "X-RequestSet-ID": reqBody.request_set_id as string,
             ...headers,
           },
           model.headers,
@@ -310,6 +313,8 @@ export function streamQoder(
       // already been streamed by then, so the agent looked stuck with no error.
       let sawDone = false;
       let linesSinceYield = 0;
+      /** SSE event name of the next `data:` line (`event: finish` closes the reply). */
+      let eventName: string | undefined;
 
       while (!sawDone) {
         const { done, value } = await withAbort(reader.read(), abortScope.signal);
@@ -335,6 +340,13 @@ export function streamQoder(
         for (const rawLine of lines) {
           const line = rawLine.trim();
 
+          // An SSE event name applies to the `data:` line that follows it, and
+          // the gateway names the closing frame `finish`.
+          if (line.startsWith("event:")) {
+            eventName = line.substring(6).trim();
+            continue;
+          }
+
           // Yield every N lines to keep the event loop responsive. The flush
           // inside is throttled by DELTA_FLUSH_INTERVAL_MS, so a fast stream
           // coalesces deltas instead of re-rendering once per SSE line.
@@ -348,7 +360,8 @@ export function streamQoder(
           if (!line.startsWith("data:")) continue;
 
           try {
-            const decoded = decodeQoderSseData(line.substring(5).trim());
+            const decoded = decodeQoderSseData(line.substring(5).trim(), eventName);
+            eventName = undefined;
             if (decoded.type === "done") {
               sawDone = true;
               break;

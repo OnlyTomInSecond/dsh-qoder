@@ -36,8 +36,16 @@ type QoderContent = string | Array<QoderTextPart | QoderImagePart>;
 interface QoderMessage {
   role: "user" | "assistant" | "tool" | "system";
   content: QoderContent | null;
+  /**
+   * qodercli repeats an image-bearing `content` array under `contents`; the
+   * gateway accepts either shape, and sending both is what the official client
+   * does for a vision turn.
+   */
+  contents?: Array<QoderTextPart | QoderImagePart>;
   tool_calls?: QoderToolCall[];
   tool_call_id?: string;
+  /** qodercli marks a failed tool result so the model can tell it from success. */
+  is_error?: boolean;
   /**
    * Prior-turn reasoning, sent as a top-level field exactly like the official
    * qodercli does (`reasoning_content` on the assistant message). Never inline
@@ -280,6 +288,7 @@ export function transformMessagesForQoder(
         role: "tool",
         tool_call_id: tr.toolCallId,
         content: getContentText(tr),
+        ...(tr.isError ? { is_error: true } : {}),
       });
 
       // A tool result may carry images — pi's `read` tool returns a text note
@@ -302,16 +311,15 @@ export function transformMessagesForQoder(
       // message is encountered or at the end of the loop.
       const images = getContentImages(tr);
       if (images.length > 0) {
-        deferredImageMessages.push({
-          role: "user",
-          content: [
-            {
-              type: "text",
-              text: `[${images.length} image${images.length === 1 ? "" : "s"} returned by the previous tool call]`,
-            },
-            ...images.map(toImagePart),
-          ],
-        });
+        const parts: Array<QoderTextPart | QoderImagePart> = [
+          {
+            type: "text",
+            text: `[${images.length} image${images.length === 1 ? "" : "s"} returned by the previous tool call]`,
+          },
+          ...images.map(toImagePart),
+        ];
+        // qodercli sends image-bearing parts under both `content` and `contents`.
+        deferredImageMessages.push({ role: "user", content: parts, contents: parts });
       }
     }
   }
