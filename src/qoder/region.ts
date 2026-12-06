@@ -46,10 +46,27 @@ export function getQoderBaseUrl(mode: QoderMode): string {
   return getQoderRegionConfig(mode).baseUrl;
 }
 
-/** Map a pi provider id back to its region mode (inverse of `providerID`). */
+/**
+ * Map a provider id back to its region mode (inverse of `providerID`).
+ *
+ * Both official builds register their two regions under the same names, and the
+ * CN build keeps `qoder` for its global region — so a provider id only names the
+ * `"cn"` region when it is exactly `qoder-cn`.
+ */
 export function getQoderModeForProvider(providerID: string): QoderMode {
   return providerID === QODER_REGIONS.cn.providerID ? "cn" : "global";
 }
+
+/**
+ * qodercli's `session_type` default: the CN build reports `qoderclicn`, the
+ * global one `qodercli` (both overridable there through `QODER_SESSION_TYPE`).
+ */
+export function getQoderSessionType(mode: QoderMode, env: NodeJS.ProcessEnv = process.env): string {
+  const override = (mode === "cn" ? env.QODERCN_SESSION_TYPE : env.QODER_SESSION_TYPE)?.trim();
+  if (override) return override;
+  return mode === "cn" ? "qoderclicn" : "qodercli";
+}
+
 
 export function getQoderModelListURL(mode: QoderMode): string {
   return `${getQoderBaseUrl(mode)}algo/api/v2/model/list?Encode=1`;

@@ -15,6 +15,7 @@ export { parseModelBusyRejection } from "./src/qoder/protocol/model-busy.js";
 export { buildQoderChatRequest } from "./src/qoder/protocol/request-builder.js";
 export { clearQoderRunRegistry, getQoderRunIdentity, runTerminalStage } from "./src/qoder/protocol/run-state.js";
 export { decodeQoderSseData } from "./src/qoder/protocol/sse.js";
+export { transformMessagesForQoder } from "./src/qoder/protocol/transform.js";
 export { QoderStreamError } from "./src/stream-bridge.js";
 export { bridgeStream } from "./src/stream-bridge.js";
 `, "utf8");
@@ -31,7 +32,7 @@ await build({
 
 const {
   bridgeStream, buildBusinessFinishEvent, buildQoderChatRequest, clearQoderRunRegistry, decodeQoderSseData,
-  getQoderRunIdentity, parseModelBusyRejection, QoderStreamError, runTerminalStage,
+  getQoderRunIdentity, parseModelBusyRejection, QoderStreamError, runTerminalStage, transformMessagesForQoder,
 } = await import("../.protocol-smoke/probe.mjs");
 let failures = 0;
 function check(label, condition, detail) {
@@ -96,6 +97,31 @@ try {
   decodeQoderSseData(JSON.stringify({ statusCodeValue: 500, body: "boom" }));
 } catch { threw = true; }
 check("a non-200 data frame still fails the stream", threw);
+
+// Frames that parse as JSON but carry no reply. qodercli returns early on both
+// before touching `choices`; treating them as chunks used to be harmless only
+// by accident.
+check("a notification chunk is skipped",
+  decodeQoderSseData(JSON.stringify({ statusCodeValue: 200, body: JSON.stringify({ notifications: [{ id: "n" }] }) })).type === "empty");
+check("a firstTokenDuration frame is skipped",
+  decodeQoderSseData(JSON.stringify({ statusCodeValue: 200, body: JSON.stringify({ firstTokenDuration: 12 }) })).type === "empty");
+
+// qodercli's error rule: an `error` key, or a non-0/200 `code` on a frame
+// without `choices`.
+const inner = (value) => JSON.stringify({ statusCodeValue: 200, body: JSON.stringify(value) });
+threw = false;
+try {
+  decodeQoderSseData(inner({ error: { message: "boom" } }));
+} catch { threw = true; }
+check("a frame carrying an error key fails the stream", threw);
+threw = false;
+try {
+  decodeQoderSseData(inner({ code: "500", message: "boom" }));
+} catch { threw = true; }
+check("a code+message frame without choices fails the stream", threw);
+check("a reply tagged code 0 still streams",
+  decodeQoderSseData(inner({ code: "0", choices: [{ delta: { content: "OK" } }] })).type === "payload");
+check("a frame tagged code 200 is not an error", decodeQoderSseData(inner({ code: "200", message: "ok" })).type === "payload");
 
 /* ---- the model-busy envelope ------------------------------------------- */
 
@@ -211,6 +237,70 @@ check("the dead image_urls field is gone", !("image_urls" in body));
 check("the top-level system carries the folded prompt", body.system === "You are Qoder.", JSON.stringify(body.system));
 check("the leading system message stays", body.messages[0].role === "system");
 check("the body carries the run business", body.business.model_key === "dfmodel", JSON.stringify(body.business));
+// qodercli posts a projection of the catalog entry, not the entry itself.
+// A captured 1.1.106 request carries request_set_id === business.id, and the
+// closing event repeats that same id, so the ledger can match the run.
+// qodercli tags the conversation tail with a prompt-cache marker right before
+// sending (its lAt()/gzA()); it never appears in the transformed history.
+const tailParts = body.messages.at(-1)?.content;
+check("the prompt tail carries the cache marker",
+  Array.isArray(tailParts) && tailParts.at(-1)?.cache_control?.type === "ephemeral",
+  JSON.stringify(tailParts)?.slice(0, 160));
+check("array-shaped user content keeps qodercli's parts form",
+  JSON.stringify(body.messages.at(-1)?.content) === JSON.stringify(body.messages.at(-1)?.contents),
+  JSON.stringify(body.messages.at(-1))?.slice(0, 200));
+check("business.id is the request_set_id",
+  body.business.id === body.request_set_id, JSON.stringify([body.business.id, body.request_set_id]));
+check("model_config has the client's shape",
+  JSON.stringify(Object.keys(body.model_config).sort())
+    === JSON.stringify(["api_key", "format", "is_reasoning", "is_vl", "key", "model", "source", "url"]),
+  JSON.stringify(body.model_config));
+check("model_config marks the model as non-vision by default", body.model_config.is_vl === false);
+check("the global build identifies as qodercli", body.session_type === "qodercli", String(body.session_type));
+const cnBody = buildQoderChatRequest({
+  model: { ...model, provider: "qoder-cn" }, context, options: {}, providerMode: "cn",
+  modelConfig: { key: "dfmodel", is_reasoning: true }, identity,
+}).body;
+check("the CN build identifies as qoderclicn", cnBody.session_type === "qoderclicn", String(cnBody.session_type));
+// business.product stays "cli" in both builds: the CN bundle's `qoder_cli_cn`
+// constant is its telemetry namespace, not the product it bills under.
+check("both builds bill under cli", cnBody.business.product === "cli" && body.business.product === "cli",
+  JSON.stringify([body.business.product, cnBody.business.product]));
+check("model_config carries the client's empty transport fields",
+  body.model_config.model === "" && body.model_config.api_key === "" && body.model_config.url === "" && body.model_config.format === "openai");
+
+// A vision turn carries its parts under both `content` and `contents`, the
+// shape qodercli's _5s() sends; text-only turns stay a bare string.
+const vision = transformMessagesForQoder([
+  {
+    role: "user",
+    content: [
+      { type: "text", text: "what is this?" },
+      { type: "image", data: "AAAA", mimeType: "image/png" },
+    ],
+    timestamp: 0,
+  },
+]);
+check("a user image message repeats its parts under contents",
+  Array.isArray(vision[0].contents) && vision[0].contents === vision[0].content);
+check("the image part is an image_url data URI",
+  vision[0].contents.some((part) => part.type === "image_url" && part.image_url.url === "data:image/png;base64,AAAA"));
+check("a text-only user message stays a bare string",
+  transformMessagesForQoder([{ role: "user", content: "hello", timestamp: 0 }])[0].content === "hello");
+
+// Redacted reasoning replays as qodercli's reasoning_item because there is no
+// readable text to send; nothing else identifies the turn upstream.
+const redacted = transformMessagesForQoder(
+  [
+    { role: "user", content: "go", timestamp: 0 },
+    { role: "assistant", content: [{ type: "thinking", thinking: "", thinkingSignature: "enc-blob", redacted: true }], timestamp: 0 },
+    { role: "user", content: "next", timestamp: 0 },
+  ],
+  "all",
+);
+check("redacted reasoning replays as reasoning_item",
+  redacted[1].reasoning_item?.encrypted_content === "enc-blob", JSON.stringify(redacted[1]));
+check("redacted reasoning keeps the assistant turn with a placeholder", redacted[1].content === " ");
 
 const chosen = buildQoderChatRequest({
   model, context, options: { toolChoice: "none" }, providerMode: "global",
