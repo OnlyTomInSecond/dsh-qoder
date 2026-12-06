@@ -23,7 +23,7 @@ export const MAX_STREAM_TIMEOUT_MS = 3_600_000;
 export const MAX_STREAM_DELTA_MS = 60_000;
 
 /** qodercli-compatible per-request output cap; a bigger one only costs more. */
-export const DEFAULT_MAX_OUTPUT_TOKENS = 32_768;
+export const DEFAULT_MAX_OUTPUT_TOKENS = 32_000;
 
 /**
  * Deadline for the request's first streamed byte. qodercli's

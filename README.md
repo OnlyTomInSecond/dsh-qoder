@@ -159,7 +159,7 @@ Host 侧安装后立即生效。在 **Plugins → `@local/dsh-llm-qoder`** 里�
 |---|---|---|---|
 | `contextWindow` | 目录默认档 | 用于触发压缩的上下文预算。留空表示用 Qoder 目录自己标注的默认档（常见 200K），而不是最大档 | `QODER_CONTEXT_WINDOW` |
 | `useMaxContext` | `false` | 改用目录里最大的一档（更多压缩余量，也更多 Credit） | `QODER_CONTEXT_MAX=1` |
-| `maxOutputTokens` | `32768` | 单次请求 `max_tokens`（上限 131072） | `QODER_MAX_OUTPUT_TOKENS` |
+| `maxOutputTokens` | `32000` | 单次请求 `max_tokens`（上限 131072） | `QODER_MAX_OUTPUT_TOKENS` |
 | `replayReasoning` | `none` | 回放多少历史思考：`none` / `last` / `all`（qodercli 行为，最贵） | `QODER_REPLAY_REASONING` |
 | `streamIdleTimeoutMs` | `300000` | 两个 chunk 之间的最大间隔（首个字节另有 120s 的独立预算，且不会超过此值） | `QODER_STREAM_IDLE_TIMEOUT_MS` |
 | `streamDeltaIntervalMs` | `50` | 文本/思考增量的合并间隔，`0` 表示不合并 | `QODER_STREAM_DELTA_INTERVAL_MS` |
